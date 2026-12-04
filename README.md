@@ -56,6 +56,48 @@ flowchart LR
 - `extract_bzzoiro` exits with code 99 when `BZZOIRO_TOKEN` is empty or the API fails, and Airflow marks it and `load_bzzoiro` skipped. If either task fails for another reason (for example, Airflow kills it), `bzzoiro_done` (trigger rule `all_done`) still lets dbt run. In both cases dbt builds the lineup tables from the last good load, so a problem at Bzzoiro never stops the FPL run. A failed Bzzoiro task is still written to `airflow/logs/failures.log`, but the DAG run shows `success`.
 - Airflow runs on a laptop that sleeps. While the Mac sleeps, the containers stop but the clock goes on. The Execution API token of a running task is valid for 24 hours (`AIRFLOW__EXECUTION_API__JWT_EXPIRATION_TIME`, default 10 minutes), so the task continues after the Mac wakes. With the default, every task that was running during a sleep longer than 10 minutes failed with `Invalid auth token`.
 
+### Gameweek confirmation check
+
+FPL does not say when it confirms a gameweek. The API has no timestamp for it, only flags. The daily snapshots show this pattern:
+
+- FPL confirms all fixtures of a gameweek at the same time (`finished` becomes true for all of them), even fixtures that were played days earlier.
+- It happens on the UTC day after the last match, at some time between about 00:00 and 14:30 UTC (08:00–22:30 HKT).
+- The 00:00 UTC run of `fpl_daily` usually comes just before the confirmation. So the player data for a gameweek gets to the marts 24–30 hours after the last match.
+
+The second DAG, `gw_status_hourly`, finds the exact time. Every hour, `scripts/check_gw_status.py` does these steps:
+
+1. It reads `event-status/` (about 200 bytes) to get the current gameweek.
+2. It reads `fixtures/?event=N` (about 11 KB) and counts the fixtures that are `finished_provisional` and `finished`.
+3. When all fixtures are provisional and no check in the last 30 days recorded the gameweek as `data_checked`, it also reads `bootstrap-static/` (1.8 MB) for the gameweek's `finished` and `data_checked` flags. These are the flags that the `fpl_daily` gate uses. At other times both columns are null, so the large file is read only in the hours before the confirmation.
+4. It adds one row to `raw.gw_status_checks`, with the raw `event-status/` payload.
+
+The check does not write files to `data/` or rows to `raw.pipeline_runs`, so the daily pipeline health is not changed. A failure goes to `airflow/logs/failures.log`, like for `fpl_daily`.
+
+**Keep the Mac awake.** The check runs only while the Mac is awake. After a sleep, Airflow runs only the most recent missed hour, so the time of the flip is known only to the length of the sleep. On the day after the last match of a gameweek, keep the Mac awake from about 08:00 to 23:00 HKT, for example with `caffeinate -dims` in a terminal, or with the lid open and on power.
+
+To find when each gameweek was confirmed:
+
+```sql
+select event,
+       max(checked_at) filter (where fixtures_finished < fixtures_total) as fixtures_last_unconfirmed,
+       min(checked_at) filter (where fixtures_finished = fixtures_total) as fixtures_first_confirmed,
+       max(checked_at) filter (where not event_data_checked) as gw_last_unchecked,
+       min(checked_at) filter (where event_data_checked) as gw_first_checked
+from raw.gw_status_checks
+group by event
+order by event;
+```
+
+Each pair gives a time range. A range of one hour is exact. A larger range means that the Mac was asleep.
+
+If your warehouse existed before this table was added, create it once and turn on the DAG:
+
+```bash
+docker compose exec -T warehouse sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -v ON_ERROR_STOP=1' < sql/init/06_create_gw_status_checks.sql
+docker compose up -d --build
+docker compose exec airflow-scheduler airflow dags unpause gw_status_hourly
+```
+
 ## Data model
 
 ```mermaid
@@ -281,7 +323,7 @@ uv run pytest
 ## Project layout
 ```
 fpl-data-pipeline/
-├── airflow/                  # Dockerfile and the DAG (dags/fpl_daily.py)
+├── airflow/                  # Dockerfile and the DAGs (dags/fpl_daily.py, dags/gw_status_hourly.py)
 ├── dbt/                      # dbt project with its own uv environment: staging, marts, tests
 ├── images/                   # README screenshots
 ├── mcp_server/               # read-only MCP server: tools, resources, prompts
