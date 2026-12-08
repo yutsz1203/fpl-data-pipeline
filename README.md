@@ -10,7 +10,7 @@ A read-only MCP server lets an AI agent such as Claude Code answer FPL questions
 
 ## What it does
 
-- Every day at 08:00 HKT, it saves the FPL master file (players, teams, gameweeks) and the fixtures as JSON, and loads them into Postgres as JSONB.
+- Every day at 13:00 UTC (21:00 HKT), it saves the FPL master file (players, teams, gameweeks) and the fixtures as JSON, and loads them into Postgres as JSONB.
 - After each gameweek, it also saves every player's match history.
 - Optional: every day, it saves Premier League lineups (confirmed and predicted) and injury lists from the [Bzzoiro API](https://sports.bzzoiro.com).
 - Every day, dbt rebuilds the models from the latest files and runs the tests, so prices and player status are never more than a day old.
@@ -62,7 +62,8 @@ FPL does not say when it confirms a gameweek. The API has no timestamp for it, o
 
 - FPL confirms all fixtures of a gameweek at the same time (`finished` becomes true for all of them), even fixtures that were played days earlier.
 - It happens on the UTC day after the last match, at some time between about 00:00 and 14:30 UTC (08:00–22:30 HKT).
-- The 00:00 UTC run of `fpl_daily` usually comes just before the confirmation. So the player data for a gameweek gets to the marts 24–30 hours after the last match.
+- Before 2026-12-07, `fpl_daily` ran at 00:00 UTC, which usually came just before the confirmation. So the player data for a gameweek got to the marts 24–30 hours after the last match.
+- GW14 (hourly checks): fixtures `finished` between 08:07 and 09:13 UTC, `leagues` `Updated` and gameweek `finished` between 11:00 and 12:00 UTC, gameweek `data_checked` between 12:00 and 13:00 UTC. So `fpl_daily` now runs at 13:00 UTC (21:00 HKT). If a gameweek is confirmed after 13:00 UTC, the gate skips it and the next day's run loads it.
 
 The second DAG, `gw_status_hourly`, finds the exact time. Every hour, `scripts/check_gw_status.py` does these steps:
 

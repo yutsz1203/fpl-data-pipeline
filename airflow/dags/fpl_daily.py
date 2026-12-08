@@ -64,7 +64,7 @@ def log_failure(context):
 
 with DAG(
     dag_id="fpl_daily",
-    schedule=CronTriggerTimetable("0 0 * * *", timezone="UTC"),
+    schedule=CronTriggerTimetable("0 13 * * *", timezone="UTC"),
     start_date=datetime(2026, 9, 29, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
